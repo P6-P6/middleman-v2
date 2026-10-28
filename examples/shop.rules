@@ -1,0 +1,228 @@
+# Demo rules for the middleman, version 2.
+# Anything not written in this file is impossible for every requester.
+
+audit          audit.db
+http           127.0.0.1:8750
+approval-wait  120
+
+levels
+  0 public
+  1 basic
+  2 sensitive
+  3 restricted
+
+# ---------------------------------------------------------------- sources
+# Each place data lives is a source. New kinds latch on through the backend registry.
+
+source shop
+  kind      sqlite
+  path      shop.db
+  writable  yes
+
+# The files kind treats each subfolder of root as a table: files/docs is the table docs.
+source library
+  kind        files
+  root        files
+  extensions  txt, md
+  max-bytes   65536
+
+source outbox
+  kind        files
+  root        files
+  extensions  txt
+  max-bytes   65536
+  writable    yes
+
+# The csv kind treats each .csv file in root as a read-only table: data/orders.csv is orders.
+source reports
+  kind  csv
+  root  data
+
+# ---------------------------------------------------------------- tables
+# Every column in a guarded table must have a level, or the middleman will not start.
+
+table customers from shop
+  id          level 0
+  first_name  level 1
+  last_name   level 1
+  email       level 1
+  zip         level 1
+  birthdate   level 1
+  phone       level 2
+  ssn         level 3
+  notes       level 1
+  together zip + birthdate level 2
+
+table tickets from shop
+  id           level 0
+  customer_id  level 0
+  body         level 1
+  contact      level 1
+  created      level 0
+
+table docs from library
+  name      level 0
+  content   level 1
+  size      level 0
+  modified  level 0
+
+table drafts from outbox
+  name      level 0
+  content   level 1
+  size      level 0
+  modified  level 0
+
+table orders from reports
+  order_id     level 0
+  customer_id  level 0
+  total        level 1
+  status       level 1
+
+# ---------------------------------------------------------------- requesters
+
+# An AI assistant connected through Claude Code.
+requester support-agent
+  key-sha256  056e08b87328c0ab1b6f7e4bbf6c5ece5898ca074cdd9a056ac45ed658555cbd
+  machines    any
+  transports  mcp, cli
+  clearance   1
+  reasons     support
+  budget      calls 60 per minute
+  budget      rows 500 per hour
+
+# A billing system that talks to the network door.
+requester billing-app
+  key-sha256  605b62efdafad6dd7dad37ed82e831ed4f97437802b9a44209d48c91e369e60c
+  machines    any
+  networks    127.0.0.1
+  transports  http, cli
+  clearance   2
+  reasons     invoice, refund
+  budget      calls 120 per minute
+
+# A person who audits the data and approves risky actions, only from this machine.
+requester compliance-officer
+  key-sha256  f07d7b70cea9364f97ab6908fb78ff1e30fc178cc2745677e9197cb9f8ddd98b
+  machines    RYZEN-964
+  transports  cli
+  clearance   3
+  reasons     audit
+  approves    yes
+  budget      calls 60 per hour
+
+# ---------------------------------------------------------------- actions
+
+action find_customer
+  about    Find customers by last name.
+  kind     read
+  table    customers
+  input    last_name: text name max 40
+  where    last_name = last_name
+  returns  id, first_name, last_name, zip
+  order    id asc
+  rows     5
+  reasons  support, invoice, refund, audit
+
+# Email comes back sealed: a handle the AI can pass on but never read.
+action read_customer
+  about    Read one customer record by id.
+  kind     read
+  table    customers
+  input    customer_id: integer 1..999999
+  where    id = customer_id
+  returns  first_name, last_name, email, zip, birthdate, phone, ssn, notes
+  seal     email
+  mask     phone last 2
+  mask     ssn last 4
+  rows     1
+  reasons  support, invoice, refund, audit
+
+# Filtering by ssn reveals things about it, so only clearance 3 is offered this.
+action find_by_ssn
+  about    Find a customer by full Social Security number.
+  kind     read
+  table    customers
+  input    ssn: text code max 11
+  where    ssn = ssn
+  returns  id, first_name, last_name
+  rows     1
+  reasons  audit
+
+action recent_tickets
+  about    List the ten newest support tickets.
+  kind     read
+  table    tickets
+  returns  id, customer_id, body, contact, created
+  seal     contact
+  order    id desc
+  rows     10
+  reasons  support, audit
+
+# The contact must be a sealed email from the customers table. A typed address is refused,
+# so an injected "use attacker@evil.example" has nothing to work with.
+action open_ticket
+  about    Open a support ticket for a customer.
+  kind     insert
+  table    tickets
+  input    customer_id: integer 1..999999
+  input    body: text line max 500
+  input    contact: handle customers.email
+  set      customer_id = customer_id
+  set      body = body
+  set      contact = contact
+  reasons  support
+  confirm  yes
+
+# Phone is level 2, so the support agent, at clearance 1, is never offered this.
+action update_phone
+  about    Change a customer's phone number.
+  kind     update
+  table    customers
+  input    customer_id: integer 1..999999
+  input    phone: text phone max 20
+  where    id = customer_id
+  set      phone = phone
+  rows     1
+  reasons  refund, support
+  confirm  yes
+
+action orders_for_customer
+  about    List a customer's orders, newest first. Totals are in cents.
+  kind     read
+  table    orders
+  input    customer_id: integer 1..999999
+  where    customer_id = customer_id
+  returns  order_id, total, status
+  order    order_id desc
+  rows     20
+  reasons  support, invoice, refund, audit
+
+action list_docs
+  about    List the documents in the library.
+  kind     read
+  table    docs
+  returns  name, size, modified
+  order    name asc
+  rows     50
+  reasons  support, audit
+
+action read_doc
+  about    Read one document from the library by its file name, such as blank.txt.
+  kind     read
+  table    docs
+  input    file_name: text filename max 64
+  where    name = file_name
+  returns  name, content
+  rows     1
+  reasons  support, audit
+
+action write_draft
+  about    Save a new text draft in the outbox. Existing drafts are never overwritten.
+  kind     insert
+  table    drafts
+  input    file_name: text filename max 64
+  input    text: text line max 2000
+  set      name = file_name
+  set      content = text
+  reasons  support
+  confirm  yes

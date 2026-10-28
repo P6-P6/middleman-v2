@@ -1,0 +1,6 @@
+order_id,customer_id,total,status
+1001,1,4999,shipped
+1002,1,1250,refunded
+1003,3,8000,open
+1004,2,300,shipped
+1005,1,2200,open

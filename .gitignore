@@ -1,0 +1,6 @@
+/target
+examples/*.db
+examples/*.db-journal
+examples/*.db-wal
+examples/*.db-shm
+examples/files/drafts/*.txt
